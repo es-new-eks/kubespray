@@ -1,0 +1,75 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ file_server_name }}
+  namespace: {{ file_server_namespace }}
+  labels:
+    k8s-app: {{ file_server_name }}
+    addonmanager.kubernetes.io/mode: Reconcile
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      k8s-app: {{ file_server_name }}
+  template:
+    metadata:
+      labels:
+        k8s-app: {{ file_server_name }}
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      nodeSelector:
+        kubernetes.io/hostname: {{ file_server_node_name }}
+{% if file_server_tolerations %}
+      tolerations:
+        {{ file_server_tolerations | to_nice_yaml(indent=2, width=1337) | indent(width=8) }}
+{% endif %}
+{% if file_server_priority_class | length > 0 %}
+      priorityClassName: {{ file_server_priority_class }}
+{% endif %}
+      containers:
+        - name: nginx
+          image: {{ file_server_image }}
+          imagePullPolicy: {{ file_server_image_pull_policy }}
+          ports:
+            - name: http
+              containerPort: {{ file_server_port }}
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: {{ file_server_health_path }}
+              port: {{ file_server_port }}
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 12
+          livenessProbe:
+            httpGet:
+              path: {{ file_server_health_path }}
+              port: {{ file_server_port }}
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          volumeMounts:
+            - name: files
+              mountPath: {{ file_server_container_root }}
+              readOnly: true
+            - name: config
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+              readOnly: true
+      volumes:
+        - name: files
+          hostPath:
+            path: {{ file_server_host_path }}
+            type: Directory
+        - name: config
+          configMap:
+            name: {{ file_server_configmap_name }}
+            items:
+              - key: nginx.conf
+                path: nginx.conf

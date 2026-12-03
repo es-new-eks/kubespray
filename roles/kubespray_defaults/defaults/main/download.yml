@@ -20,6 +20,14 @@ download_force_cache: false
 # Used to only evaluate vars from download role
 skip_downloads: false
 
+# Strict cache mode: every file must already be staged at download.dest with a
+# checksum that matches download.checksum. get_url is never executed, so a
+# missing or corrupt artefact fails the play instead of silently reaching the
+# network. This mode is independent from files_repo: plan C installs only set
+# files_repo and fetch over HTTP from the first-node file server, while
+# download_offline is for pre-staged per-node caches.
+download_offline: false
+
 # Optionally skip kubeadm images download
 skip_kubeadm_images: false
 kubeadm_images: {}
@@ -146,10 +154,18 @@ gateway_api_channel: "standard"
 
 prometheus_operator_crds_version: "{{ (prometheus_operator_crds_checksums.no_arch | dict2items)[0].key }}"
 
-github_url: https://github.com
-dl_k8s_io_url: https://dl.k8s.io
-storage_googleapis_url: https://storage.googleapis.com
-get_helm_url: https://get.helm.sh
+# Optional internal files repository. Set it to the plan C first-node file
+# service, e.g. http://<first-node>:8080/offline-files, and the original domain
+# base URLs below are rewritten to <files_repo>/<original-domain>/...  This
+# matches the kubespray offline-files tree layout created by
+# contrib/offline/manage-offline-files.sh (wget -x keeps the URL host as the
+# top directory).
+files_repo: ""
+
+github_url: "{{ (files_repo ~ '/github.com') if files_repo | default('', true) | length > 0 else 'https://github.com' }}"
+dl_k8s_io_url: "{{ (files_repo ~ '/dl.k8s.io') if files_repo | default('', true) | length > 0 else 'https://dl.k8s.io' }}"
+storage_googleapis_url: "{{ (files_repo ~ '/storage.googleapis.com') if files_repo | default('', true) | length > 0 else 'https://storage.googleapis.com' }}"
+get_helm_url: "{{ (files_repo ~ '/get.helm.sh') if files_repo | default('', true) | length > 0 else 'https://get.helm.sh' }}"
 
 # Download URLs
 kubelet_download_url: "{{ dl_k8s_io_url }}/release/v{{ kube_version }}/bin/linux/{{ image_arch }}/kubelet"
@@ -380,8 +396,13 @@ downloads:
     repo: "{{ etcd_image_repo }}"
     tag: "{{ etcd_image_tag }}"
     checksum: >-
-      {{ etcd_binary_checksum if (etcd_deployment_type == 'host')
-      else etcd_digest_checksum | d(None) }}
+      {{ etcd_digest_checksum
+      if (etcd_digest_checksum | default('', true) | length > 0)
+      else (etcd_binary_checksum
+      if (etcd_deployment_type == 'host'
+          or download_offline | bool
+          or files_repo | default('', true) | length > 0)
+      else None) }}
     url: "{{ etcd_download_url }}"
     unarchive: "{{ etcd_deployment_type == 'host' }}"
     owner: "root"

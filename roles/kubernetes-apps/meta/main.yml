@@ -19,6 +19,13 @@ dependencies:
     tags:
       - registry
 
+  - role: kubernetes-apps/file_server
+    when:
+      - file_server_enabled | default(false)
+      - inventory_hostname == groups['kube_control_plane'][0]
+    tags:
+      - file-server
+
   - role: kubernetes-apps/metrics_server
     when:
       - metrics_server_enabled

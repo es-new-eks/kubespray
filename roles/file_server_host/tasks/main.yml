@@ -1,0 +1,202 @@
+---
+- name: File server host | Resolve the first control-plane node
+  set_fact:
+    file_server_host_first_control_plane: "{{ groups['kube_control_plane'][0] }}"
+
+# After the post-install addon handed the port over to the hostNetwork Pod,
+# rerunning cluster.yml must not try to start a second listener on :8080.
+- name: File server host | Check whether the pod-based file server already exists
+  command: >-
+    {{ bin_dir }}/kubectl --kubeconfig {{ kube_config_dir }}/admin.conf
+    -n {{ file_server_host_pod_namespace }} get deployment {{ file_server_host_name }}
+  register: file_server_host_pod_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - inventory_hostname == file_server_host_first_control_plane
+    - file_server_host_skip_when_pod_present | bool
+
+- name: File server host | Set the pod handoff fact
+  set_fact:
+    file_server_host_pod_deployed: >-
+      {{ (file_server_host_pod_check | default({})).get('rc', 1) == 0
+         and file_server_host_skip_when_pod_present | bool }}
+
+- name: File server host | Report the pod handoff
+  debug:
+    msg: >-
+      Deployment {{ file_server_host_name }} already exists on
+      {{ inventory_hostname }}; the pod owns port {{ file_server_host_port }}
+      and the host unit is left untouched.
+  when:
+    - inventory_hostname == file_server_host_first_control_plane
+    - file_server_host_pod_deployed | bool
+
+- name: File server host | Install the host file server
+  when:
+    - inventory_hostname == file_server_host_first_control_plane
+    - not file_server_host_pod_deployed | bool
+  block:
+    - name: File server host | Check the staged files directory
+      stat:
+        path: "{{ file_server_host_files_dir }}"
+      register: file_server_host_files_dir_stat
+
+    - name: File server host | Fail when the staged files directory is missing
+      fail:
+        msg: >-
+          file_server_host_files_dir is not a directory:
+          {{ file_server_host_files_dir }}. Stage the kubespray offline files
+          on the first control-plane node before running the playbook.
+      when: not (file_server_host_files_dir_stat.stat.isdir | default(false))
+
+    - name: File server host | Check the offline files tree
+      stat:
+        path: "{{ file_server_host_files_dir }}/{{ file_server_host_offline_subdir }}"
+      register: file_server_host_offline_dir_stat
+
+    - name: File server host | Fail when the offline files tree is missing
+      fail:
+        msg: >-
+          {{ file_server_host_files_dir }}/{{ file_server_host_offline_subdir }}
+          is missing. files_repo must serve
+          http://<first-node>:{{ file_server_host_port }}/{{ file_server_host_offline_subdir }}.
+      when: not (file_server_host_offline_dir_stat.stat.isdir | default(false))
+
+    - name: File server host | Inspect the nginx image
+      command: "{{ file_server_host_runtime_bin }} image inspect {{ file_server_host_image }}"
+      register: file_server_host_image_inspect
+      changed_when: false
+      failed_when: false
+
+    - name: File server host | Check the offline nginx image archive
+      stat:
+        path: "{{ file_server_host_image_tar }}"
+      register: file_server_host_image_archive
+      when: file_server_host_image_tar | length > 0
+
+    - name: File server host | Load the offline nginx image
+      command: "{{ file_server_host_runtime_bin }} load -i {{ file_server_host_image_tar }}"
+      changed_when: true
+      when:
+        - file_server_host_image_inspect.rc != 0
+        - file_server_host_image_tar | length > 0
+        - file_server_host_image_archive.stat.exists
+
+    - name: File server host | Pull the nginx image when online mode is enabled
+      command: "{{ file_server_host_runtime_bin }} pull {{ file_server_host_image }}"
+      changed_when: true
+      when:
+        - file_server_host_image_inspect.rc != 0
+        - file_server_host_image_tar | length == 0
+        - file_server_host_pull_image | bool
+
+    - name: File server host | Fail when the nginx image is not available offline
+      fail:
+        msg: >-
+          image {{ file_server_host_image }} is not present and
+          file_server_host_image_tar ({{ file_server_host_image_tar | default('') }})
+          is empty or missing. Provide the offline image tar or set
+          file_server_host_pull_image=true for an online environment.
+      when:
+        - file_server_host_image_inspect.rc != 0
+        - not (file_server_host_pull_image | bool)
+        - (file_server_host_image_tar | length == 0 or not file_server_host_image_archive.stat.exists)
+
+    - name: File server host | Inspect the nginx image in the kubelet namespace
+      command: >-
+        {{ file_server_host_runtime_bin }} -n {{ file_server_host_containerd_namespace }}
+        image inspect {{ file_server_host_image }}
+      register: file_server_host_k8s_image_inspect
+      changed_when: false
+      failed_when: false
+      when:
+        - file_server_host_preload_k8s_image | bool
+        - file_server_host_runtime == 'nerdctl'
+
+    - name: File server host | Preload the nginx image into the kubelet namespace
+      command: >-
+        {{ file_server_host_runtime_bin }} -n {{ file_server_host_containerd_namespace }}
+        load -i {{ file_server_host_image_tar }}
+      changed_when: true
+      when:
+        - file_server_host_preload_k8s_image | bool
+        - file_server_host_runtime == 'nerdctl'
+        - file_server_host_k8s_image_inspect.rc | default(1) != 0
+        - file_server_host_image_tar | length > 0
+        - file_server_host_image_archive.stat.exists | default(false)
+
+    - name: File server host | Fail when the kubelet image cannot be preloaded
+      fail:
+        msg: >-
+          image {{ file_server_host_image }} is not present in the
+          {{ file_server_host_containerd_namespace }} containerd namespace and
+          file_server_host_image_tar is empty or missing; the post-install file
+          server Pod would fail with ImagePullBackOff.
+      when:
+        - file_server_host_preload_k8s_image | bool
+        - file_server_host_runtime == 'nerdctl'
+        - file_server_host_k8s_image_inspect.rc | default(1) != 0
+        - (file_server_host_image_tar | length == 0 or not file_server_host_image_archive.stat.exists | default(false))
+
+    - name: File server host | Create the config directory
+      file:
+        path: "{{ file_server_host_config_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: File server host | Write the nginx configuration
+      template:
+        src: nginx.conf.j2
+        dest: "{{ file_server_host_config_dir }}/nginx.conf"
+        owner: root
+        group: root
+        mode: "0644"
+      register: file_server_host_nginx_conf
+
+    - name: File server host | Install the systemd unit
+      template:
+        src: eks-roller-file-server-host.service.j2
+        dest: "/etc/systemd/system/{{ file_server_host_unit_name }}.service"
+        owner: root
+        group: root
+        mode: "0644"
+      register: file_server_host_unit
+
+    - name: File server host | Enable and start the file server
+      systemd:
+        name: "{{ file_server_host_unit_name }}"
+        daemon_reload: "{{ file_server_host_unit is changed }}"
+        enabled: true
+        state: started
+
+    - name: File server host | Restart the file server after a configuration change
+      systemd:
+        name: "{{ file_server_host_unit_name }}"
+        state: restarted
+      when:
+        - file_server_host_nginx_conf is changed or file_server_host_unit is changed
+
+    - name: File server host | Wait for the file server port
+      wait_for:
+        host: 127.0.0.1
+        port: "{{ file_server_host_port }}"
+        timeout: "{{ file_server_host_wait_timeout }}"
+
+    - name: File server host | Verify the file server health endpoint
+      uri:
+        url: "http://127.0.0.1:{{ file_server_host_port }}{{ file_server_host_health_path }}"
+        status_code: 200
+        return_content: true
+      register: file_server_host_health
+      retries: 10
+      delay: 2
+      until: file_server_host_health.status == 200
+
+    - name: File server host | Report the files repository URL
+      debug:
+        msg: >-
+          {{ file_server_host_node_name }} serves files_repo=http://{{ file_server_host_address }}:{{ file_server_host_port }}/{{ file_server_host_offline_subdir }}

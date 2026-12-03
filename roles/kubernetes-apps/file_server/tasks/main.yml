@@ -1,0 +1,177 @@
+---
+- name: File server | Deploy the pod on the first control-plane node
+  when: inventory_hostname == groups['kube_control_plane'][0]
+  block:
+    - name: File server | Fail on unsupported container runtime
+      fail:
+        msg: >-
+          kubernetes-apps/file_server supports containerd and docker, got
+          container_manager={{ container_manager | default('') }}.
+      when: container_manager | default('') not in ['containerd', 'docker']
+
+    - name: File server | Check the hostPath on the file server node
+      stat:
+        path: "{{ file_server_host_path }}"
+      register: file_server_host_path_stat
+
+    - name: File server | Fail when the hostPath is absent
+      fail:
+        msg: >-
+          file_server_host_path is not a directory:
+          {{ file_server_host_path }}. Stage the kubespray offline files on the
+          first control-plane node before running the playbook.
+      when: not (file_server_host_path_stat.stat.isdir | default(false))
+
+    - name: File server | Inspect the nginx image in the kubelet runtime
+      command: "{{ file_server_image_inspect_command }}"
+      register: file_server_image_inspect
+      changed_when: false
+      failed_when: false
+
+    - name: File server | Check the offline nginx image archive
+      stat:
+        path: "{{ file_server_image_tar }}"
+      register: file_server_image_archive
+      when:
+        - file_server_image_inspect.rc != 0
+        - file_server_image_tar | length > 0
+
+    - name: File server | Fail when the offline nginx image archive is missing
+      fail:
+        msg: "file_server_image_tar is set but does not exist: {{ file_server_image_tar }}"
+      when:
+        - file_server_image_inspect.rc != 0
+        - file_server_image_tar | length > 0
+        - not file_server_image_archive.stat.exists
+
+    - name: File server | Load the offline nginx image into the kubelet runtime
+      command: "{{ file_server_image_load_command }}"
+      changed_when: true
+      when:
+        - file_server_image_inspect.rc != 0
+        - file_server_image_tar | length > 0
+
+    - name: File server | Fail when the nginx image is not available offline
+      fail:
+        msg: >-
+          image {{ file_server_image }} is not present in the kubelet runtime
+          and file_server_image_tar is empty. Provide the offline image tar or
+          preload the image before enabling file_server_enabled.
+      when:
+        - file_server_image_inspect.rc != 0
+        - file_server_image_tar | length == 0
+
+    - name: File server | Check the pre-install host unit
+      stat:
+        path: "/etc/systemd/system/{{ file_server_host_unit_name }}.service"
+      register: file_server_host_unit_stat
+
+    - name: File server | Check whether the deployment already exists
+      command: >-
+        {{ kubectl }} -n {{ file_server_namespace }}
+        get deployment {{ file_server_name }}
+      register: file_server_deployment_check
+      changed_when: false
+      failed_when: false
+
+    - name: File server | Switch from the host unit to the hostNetwork pod
+      block:
+        - name: File server | Stop and disable the pre-install host unit
+          systemd:
+            name: "{{ file_server_host_unit_name }}"
+            state: stopped
+            enabled: false
+          when:
+            - file_server_stop_host_unit | bool
+            - file_server_host_unit_stat.stat.exists
+
+        - name: File server | Wait for the file server port to be released
+          wait_for:
+            host: 127.0.0.1
+            port: "{{ file_server_port }}"
+            state: stopped
+            timeout: "{{ file_server_stop_timeout }}"
+          when:
+            - file_server_stop_host_unit | bool
+            - file_server_deployment_check.rc | default(1) != 0
+
+        - name: File server | Create the addon directory
+          file:
+            path: "{{ kube_config_dir }}/addons/file_server"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: File server | Set the templates list
+          set_fact:
+            file_server_templates:
+              - { name: "{{ file_server_configmap_name }}", file: file-server-cm.yml, type: cm }
+              - { name: "{{ file_server_name }}", file: file-server-deployment.yml, type: deployment }
+
+        - name: File server | Append the service template
+          set_fact:
+            file_server_templates: "{{ file_server_templates + [{'name': file_server_name, 'file': 'file-server-svc.yml', 'type': 'svc'}] }}"
+          when: file_server_service_enabled | bool
+
+        - name: File server | Create the manifests
+          template:
+            src: "{{ item.file }}.j2"
+            dest: "{{ kube_config_dir }}/addons/file_server/{{ item.file }}"
+            mode: "0644"
+          loop: "{{ file_server_templates }}"
+          register: file_server_manifests
+
+        - name: File server | Apply the manifests
+          kube:
+            name: "{{ item.item.name }}"
+            namespace: "{{ file_server_namespace }}"
+            kubectl: "{{ bin_dir }}/kubectl"
+            kubeconfig: "{{ kube_config_dir }}/admin.conf"
+            resource: "{{ item.item.type }}"
+            filename: "{{ kube_config_dir }}/addons/file_server/{{ item.item.file }}"
+            state: latest
+          loop: "{{ file_server_manifests.results }}"
+          loop_control:
+            label: "{{ item.item.file }}"
+
+        - name: File server | Wait for the file server deployment
+          command: >-
+            {{ kubectl }} -n {{ file_server_namespace }}
+            rollout status deployment/{{ file_server_name }}
+            --timeout={{ file_server_health_timeout }}s
+          changed_when: false
+
+        - name: File server | Verify the file server health endpoint
+          uri:
+            url: "http://127.0.0.1:{{ file_server_port }}{{ file_server_health_path }}"
+            status_code: 200
+            return_content: true
+          register: file_server_pod_health
+          retries: 10
+          delay: 2
+          until: file_server_pod_health.status == 200
+
+        - name: File server | Report the pod handoff
+          debug:
+            msg: >-
+              The file server pod serves
+              http://<first-node>:{{ file_server_port }}/offline-files and the
+              pre-install host unit is stopped and disabled.
+      rescue:
+        - name: File server | Restore the pre-install host service
+          systemd:
+            name: "{{ file_server_host_unit_name }}"
+            state: started
+            enabled: true
+          when: file_server_host_unit_stat.stat.exists | default(false)
+
+        - name: File server | Fail after a failed pod rollout
+          fail:
+            msg: >-
+              The file server Deployment {{ file_server_name }} did not become
+              ready on {{ inventory_hostname }}. The pre-install host service
+              was restarted when present, so the offline files stay available.
+              Inspect the Deployment and Pod events, fix the cause and rerun the
+              playbook. To keep the host service permanently, set
+              file_server_enabled=false.

@@ -1,0 +1,63 @@
+---
+# Pre-install static file server for the kubespray offline files tree.
+#
+# It runs on the first control-plane node after the container engine exists and
+# before the download role, so that the download role can fetch every binary
+# from files_repo over plain HTTP while Kubernetes does not exist yet.
+#
+# The post-install kubernetes-apps/file_server addon replaces this host service
+# with a hostNetwork Deployment on the same port, image and data directory.
+file_server_host_enabled: false
+
+# docker is used when the node already runs Docker; containerd nodes use nerdctl.
+file_server_host_runtime: >-
+  {{ 'docker' if container_manager | default('') == 'docker'
+     else ('nerdctl' if container_manager | default('') == 'containerd'
+           else 'podman') }}
+file_server_host_runtime_bin: >-
+  {{ (docker_bin_dir ~ '/docker') if file_server_host_runtime == 'docker'
+     else ((bin_dir ~ '/nerdctl') if file_server_host_runtime == 'nerdctl'
+           else file_server_host_runtime) }}
+
+file_server_host_name: eks-roller-file-server
+file_server_host_unit_name: eks-roller-file-server-host
+file_server_host_port: 8080
+file_server_host_health_path: /healthz
+
+# Directory staged by the material distribution before the install starts.
+# The kubespray offline files tree must be in <files_dir>/offline-files and
+# files_repo must be http://<first-node>:<port>/offline-files.
+file_server_host_files_dir: /var/lib/eks-roller/files
+file_server_host_offline_subdir: offline-files
+# Path inside the nginx container where file_server_host_files_dir is mounted
+# read-only.
+file_server_host_container_root: /srv/files
+# Host directory holding the rendered nginx.conf.
+file_server_host_config_dir: /etc/eks-roller/file-server
+
+# Image name must match the image inside file_server_host_image_tar.
+file_server_host_image: docker.io/library/nginx:1.30.1-alpine
+# Offline image tar shipped in the delivery package. When empty the image must
+# already be present in the local container runtime.
+file_server_host_image_tar: /var/lib/eks-roller/assets/nginx.tar
+# Never pull from the network unless this is explicitly enabled.
+file_server_host_pull_image: false
+# Also load the image into the kubelet containerd namespace so the post-install
+# Pod can start without a pull. Not needed for docker (kubelet shares the
+# daemon image store).
+file_server_host_preload_k8s_image: true
+file_server_host_containerd_namespace: k8s.io
+
+file_server_host_wait_timeout: 60
+
+# The first control-plane node, its inventory name and the address other nodes
+# use to reach the file service. The address is only reported, the role itself
+# probes loopback; files_repo must use an address reachable from every node.
+file_server_host_node_name: "{{ groups['kube_control_plane'][0] }}"
+file_server_host_address: "{{ hostvars[groups['kube_control_plane'][0]]['ansible_host'] | default(hostvars[groups['kube_control_plane'][0]]['ansible_default_ipv4']['address']) }}"
+
+# Do not recreate the host unit once the pod-based addon owns the port and the
+# data directory. This keeps repeated cluster.yml runs from restarting a
+# container that cannot bind the port any more.
+file_server_host_skip_when_pod_present: true
+file_server_host_pod_namespace: kube-system

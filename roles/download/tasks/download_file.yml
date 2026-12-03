@@ -8,7 +8,9 @@
       download_force_cache: "{{ true if download_run_once else download_force_cache }}"
 
   - name: Download_file | Show url of file to download
-    when: unsafe_show_logs | bool
+    when:
+    - not (download_offline | default(false) | bool)
+    - unsafe_show_logs | bool
     debug:
       msg: "{{ download.url }}"
     run_once: "{{ download_run_once }}"
@@ -26,6 +28,42 @@
       mode: "0755"
       state: directory
 
+  - name: Download_file | Fail without a checksum in offline mode
+    fail:
+      msg: >-
+        download_offline is enabled but no download.checksum is defined for
+        {{ download.dest }}; offline mode never runs get_url.
+    when:
+    - download_offline | default(false) | bool
+    - not (download.checksum is string and download.checksum | length > 0)
+
+  - name: Download_file | Stat the pre-staged offline file
+    stat:
+      path: "{{ download.dest }}"
+      get_checksum: true
+      checksum_algorithm: "{{ download.checksum.split(':')[0] }}"
+    register: download_offline_file
+    when: download_offline | default(false) | bool
+
+  - name: Download_file | Fail when the pre-staged offline file is unusable
+    fail:
+      msg: >-
+        download_offline is enabled and {{ download.dest }} is missing or does
+        not match {{ download.checksum }}. Stage the kubespray offline files on
+        this node before running the playbook.
+    when:
+    - download_offline | default(false) | bool
+    - not download_offline_file.stat.exists
+      or download_offline_file.stat.checksum is not defined
+      or (download.checksum.split(':')[0] ~ ':' ~ download_offline_file.stat.checksum) != download.checksum
+
+  - name: Download_file | Set mode and owner of the pre-staged offline file
+    file:
+      path: "{{ download.dest }}"
+      mode: "{{ download.mode | default(omit) }}"
+      owner: "{{ download.owner | default(omit) }}"
+    when: download_offline | default(false) | bool
+
   - name: Download_file | Create local cache directory
     file:
       path: "{{ file_path_cached | dirname }}"
@@ -37,6 +75,7 @@
     run_once: true
     become: false
     when:
+    - not (download_offline | default(false) | bool)
     - download_force_cache
     tags:
     - localhost
@@ -50,6 +89,7 @@
     delegate_facts: false
     run_once: true
     when:
+    - not (download_offline | default(false) | bool)
     - download_force_cache
     - not download_localhost
 
@@ -78,6 +118,7 @@
     delay: "{{ retry_stagger | default(5) }}"
     environment: "{{ proxy_env }}"
     no_log: "{{ not (unsafe_show_logs | bool) }}"
+    when: not (download_offline | default(false) | bool)
 
   - name: Download_file | Copy file back to ansible host file cache
     ansible.posix.synchronize:
@@ -86,6 +127,7 @@
       use_ssh_args: true
       mode: pull
     when:
+    - not (download_offline | default(false) | bool)
     - download_force_cache
     - not download_localhost
     - download_delegate == inventory_hostname
@@ -101,6 +143,7 @@
     delay: "{{ retry_stagger | random + 3 }}"
     retries: "{{ download_retries }}"
     when:
+    - not (download_offline | default(false) | bool)
     - download_force_cache
 
   - name: Download_file | Set mode and owner
@@ -109,6 +152,7 @@
       mode: "{{ download.mode | default(omit) }}"
       owner: "{{ download.owner | default(omit) }}"
     when:
+    - not (download_offline | default(false) | bool)
     - download_force_cache
 
   - name: "Download_file | Extract file archives"

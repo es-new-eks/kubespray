@@ -3,6 +3,16 @@
 ### Private Container Image Registry
 # registry_host: "myprivateregisry.com"
 # files_repo: "http://myprivatehttpd"
+### Plan C: first-node static file server (roles/file_server_host and
+### kubernetes-apps/file_server). The offline files tree is served below
+### /offline-files, so point files_repo at that path. This mode still downloads
+### over HTTP from the first node and does NOT set download_offline:
+# files_repo: "http://<first-node>:8080/offline-files"
+### Separate strict cache mode: every file must already be staged at its
+### download.dest with a matching checksum. get_url is never executed and a
+### missing artefact fails the play instead of reaching the network. Do not
+### combine this with the files_repo mode above.
+# download_offline: true
 ### If using CentOS, RedHat, AlmaLinux or Fedora
 # yum_repo: "http://myinternalyumrepo"
 ### If using Debian

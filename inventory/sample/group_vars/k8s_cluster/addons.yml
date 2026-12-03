@@ -9,6 +9,25 @@ registry_host_enabled: false
 # registry_host_configure_mirrors: true
 # registry_host_port: 5000
 
+# Pre-install offline file server on the first control-plane node (plan C).
+# It serves the kubespray offline files tree over HTTP on port 8080 while
+# Kubernetes is not up yet; the pod addon below takes over the same port later.
+file_server_host_enabled: false
+# file_server_host_files_dir: /var/lib/eks-roller/files
+# file_server_host_image_tar: /var/lib/eks-roller/assets/nginx.tar
+# file_server_host_port: 8080
+#
+# Post-install pod-based file server. Keep it enabled so scale-out nodes can
+# download from http://<first-node>:8080/offline-files.
+file_server_enabled: false
+# file_server_namespace: kube-system
+# file_server_port: 8080
+# file_server_host_path: /var/lib/eks-roller/files
+# file_server_image: docker.io/library/nginx:1.30.1-alpine
+# file_server_image_tar: /var/lib/eks-roller/assets/nginx.tar
+# file_server_priority_class: ""
+# file_server_service_enabled: false
+
 # Registry deployment
 registry_enabled: false
 # registry_namespace: kube-system

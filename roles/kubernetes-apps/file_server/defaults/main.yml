@@ -1,0 +1,44 @@
+---
+# Post-install pod-based replacement for the pre-install file_server_host role.
+#
+# It runs on the first control-plane node with hostNetwork and the same
+# read-only hostPath, so http://<first-node>:8080/offline-files/... survives
+# the handoff and keeps serving later scale-out runs.
+file_server_enabled: false
+
+file_server_namespace: kube-system
+file_server_name: eks-roller-file-server
+file_server_configmap_name: eks-roller-file-server-config
+
+# The image must match the image stored in file_server_image_tar; the container
+# runtime is used only to preload the offline tar into the kubelet image store.
+file_server_image: docker.io/library/nginx:1.30.1-alpine
+file_server_image_pull_policy: IfNotPresent
+file_server_image_tar: /var/lib/eks-roller/assets/nginx.tar
+file_server_containerd_namespace: k8s.io
+file_server_image_inspect_command: >-
+  {{ (docker_bin_dir ~ '/docker image inspect ' ~ file_server_image)
+     if container_manager | default('') == 'docker'
+     else (bin_dir ~ '/nerdctl -n ' ~ file_server_containerd_namespace ~ ' image inspect ' ~ file_server_image) }}
+file_server_image_load_command: >-
+  {{ (docker_bin_dir ~ '/docker load -i ' ~ file_server_image_tar)
+     if container_manager | default('') == 'docker'
+     else (bin_dir ~ '/nerdctl -n ' ~ file_server_containerd_namespace ~ ' load -i ' ~ file_server_image_tar) }}
+
+file_server_port: 8080
+file_server_health_path: /healthz
+file_server_container_root: /srv/files
+file_server_host_path: /var/lib/eks-roller/files
+file_server_host_unit_name: eks-roller-file-server-host
+file_server_stop_host_unit: true
+file_server_stop_timeout: 60
+file_server_health_timeout: 180
+
+# The Kubernetes node name of the first control-plane node. kubelet derives the
+# node name from kube_override_hostname, which defaults to inventory_hostname.
+file_server_node_name: "{{ kube_override_hostname | default(inventory_hostname) }}"
+file_server_tolerations:
+  - operator: Exists
+file_server_priority_class: ""
+file_server_service_enabled: false
+file_server_service_type: ClusterIP

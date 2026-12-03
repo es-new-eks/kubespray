@@ -1,0 +1,16 @@
+[Unit]
+Description=EasyStack offline file server for kubespray downloads
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Restart=always
+RestartSec=2
+ExecStartPre=-{{ file_server_host_runtime_bin }} rm -f {{ file_server_host_name }}
+ExecStart={{ file_server_host_runtime_bin }} run --rm --name {{ file_server_host_name }} -p {{ file_server_host_port }}:{{ file_server_host_port }} -v {{ file_server_host_files_dir }}:{{ file_server_host_container_root }}:ro -v {{ file_server_host_config_dir }}/nginx.conf:/etc/nginx/nginx.conf:ro {{ file_server_host_image }}
+ExecStop={{ file_server_host_runtime_bin }} stop {{ file_server_host_name }}
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
