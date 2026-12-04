@@ -5,6 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+ExecStartPre=-{{ registry_host_runtime }} rm -f {{ registry_host_name }}
 Restart=always
 RestartSec=2
 ExecStart={{ registry_host_runtime }} run --rm --name {{ registry_host_name }} --network host -v {{ registry_host_data_dir }}:/var/lib/registry {{ registry_host_image }}
