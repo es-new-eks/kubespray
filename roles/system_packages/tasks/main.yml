@@ -43,7 +43,7 @@
   package:
     name: "{{ item.packages }}"
     state: "{{ item.state }}"
-    update_cache: "{{ true if ansible_pkg_mgr in ['zypper', 'apt', 'dnf'] else omit }}"
+    update_cache: "{{ system_packages_update_cache | bool if ansible_pkg_mgr in ['zypper', 'apt', 'dnf'] else omit }}"
     cache_valid_time: "{{ 86400 if ansible_pkg_mgr == 'apt' else omit }}" # 24h
   register: pkgs_task_result
   until: pkgs_task_result is succeeded
