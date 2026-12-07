@@ -36,6 +36,7 @@
     - ansible_os_family == "RedHat"
     - not is_fedora_coreos
     - epel_enabled | bool
+    - system_packages_manage | bool
   tags:
     - bootstrap_os
 
@@ -53,6 +54,7 @@
     - ansible_os_family != "Flatcar"
     - not is_fedora_coreos
     - item.packages != []
+    - system_packages_manage | bool
   loop:
     - packages: "{{ pkgs_to_remove | dict2items | selectattr('value', 'ansible.builtin.all') | map(attribute='key') }}"
       state: "absent"

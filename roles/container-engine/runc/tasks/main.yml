@@ -21,6 +21,7 @@
       package:
         name: "{{ runc_package_name }}"
         state: absent
+      when: system_packages_manage | default(true) | bool
     - name: Runc | Remove orphaned binary
       file:
         path: /usr/bin/runc
